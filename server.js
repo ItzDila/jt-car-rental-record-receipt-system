@@ -93,7 +93,23 @@ db.serialize(() => {
 });
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
-const calcDays = (s, e) => Math.max(1, Math.ceil((new Date(e) - new Date(s)) / (1000 * 60 * 60 * 24)));
+const calcDays = (s, e) => {
+    const start = new Date(s);
+    const end = new Date(e);
+    const ms = end - start;
+    if (isNaN(start.getTime()) || isNaN(end.getTime()) || !Number.isFinite(ms)) return 1;
+    return Math.max(1, Math.ceil(ms / (1000 * 60 * 60 * 24)));
+};
+
+const toNum = (v, d = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+};
+
+const toInt = (v, d = 0) => {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) ? n : d;
+};
 
 const calcRental = (d) => {
     const days = calcDays(d.rentalDate, d.rentalEndDate);
@@ -197,12 +213,31 @@ app.post('/api/rentals', (req, res) => {
     const rentalNumber = genRentalNumber();
     const now = new Date().toISOString();
     const b = req.body;
+    const dayRate = toNum(b.dayRate, 0);
+    const extraKmRate = toNum(b.extraKmRate, 0);
+    const depositPaid = toNum(b.depositPaid, 0);
+    const startMileage = toInt(b.startMileage, 0);
+    const normalizedEndMileage = (b.endMileage === undefined || b.endMileage === null || b.endMileage === '')
+        ? startMileage
+        : toInt(b.endMileage, startMileage);
+    const addArr = Array.isArray(b.otherAdditions) ? b.otherAdditions : [];
+    const dedArr = Array.isArray(b.otherDeductions) ? b.otherDeductions : [];
     const addJson = JSON.stringify(Array.isArray(b.otherAdditions) ? b.otherAdditions : []);
     const dedJson = JSON.stringify(Array.isArray(b.otherDeductions) ? b.otherDeductions : []);
 
     // If end date is provided, calculate fully; otherwise partial
     const hasEnd = b.rentalEndDate && b.endMileage;
     const c = hasEnd ? calcRental(b) : {};
+    const openDays = calcDays(b.rentalDate, b.rentalEndDate || b.rentalDate);
+    const openDayAmount = +(openDays * dayRate).toFixed(2);
+    const openAllocatedKm = openDays * 100;
+    const openActualKm = Math.max(0, normalizedEndMileage - startMileage);
+    const openExtraKm = Math.max(0, openActualKm - openAllocatedKm);
+    const openExtraKmCharge = +(openExtraKm * extraKmRate).toFixed(2);
+    const openAdditionsTotal = +addArr.reduce((s, c2) => s + toNum(c2.amount, 0), 0).toFixed(2);
+    const openDeductionsTotal = +dedArr.reduce((s, c2) => s + toNum(c2.amount, 0), 0).toFixed(2);
+    const openChargesTotal = +(openDayAmount + openExtraKmCharge + openAdditionsTotal).toFixed(2);
+    const openDepositRemaining = +(depositPaid - (openChargesTotal - openDeductionsTotal)).toFixed(2);
 
     db.run(
         `INSERT INTO rentals (id, rentalNumber, vehicleId, clientName, clientPhone, clientAddress, clientNIC,
@@ -212,13 +247,13 @@ app.post('/api/rentals', (req, res) => {
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [id, rentalNumber, b.vehicleId || null, b.clientName, b.clientPhone, b.clientAddress, b.clientNIC,
          b.vehicle, b.rentalDate, b.rentalEndDate || null,
-         hasEnd ? c.days : null, b.dayRate, hasEnd ? c.dayAmount : null,
-         parseFloat(b.depositPaid) || 0, b.startMileage, b.endMileage || null,
-         hasEnd ? c.allocatedKm : null, hasEnd ? c.actualKm : null,
-         hasEnd ? c.extraKm : null, b.extraKmRate, hasEnd ? c.extraKmCharge : null,
+         hasEnd ? c.days : openDays, dayRate, hasEnd ? c.dayAmount : openDayAmount,
+         depositPaid, startMileage, normalizedEndMileage,
+         hasEnd ? c.allocatedKm : openAllocatedKm, hasEnd ? c.actualKm : openActualKm,
+         hasEnd ? c.extraKm : openExtraKm, extraKmRate, hasEnd ? c.extraKmCharge : openExtraKmCharge,
          addJson, dedJson,
-         hasEnd ? c.additionsTotal : 0, hasEnd ? c.deductionsTotal : 0,
-         hasEnd ? c.chargesTotal : null, hasEnd ? c.depositRemaining : null,
+         hasEnd ? c.additionsTotal : openAdditionsTotal, hasEnd ? c.deductionsTotal : openDeductionsTotal,
+         hasEnd ? c.chargesTotal : openChargesTotal, hasEnd ? c.depositRemaining : openDepositRemaining,
          'active', now, now],
         function (err) {
             if (err) return res.status(400).json({ error: err.message });
@@ -233,7 +268,16 @@ app.post('/api/rentals', (req, res) => {
 app.post('/api/rentals/:id/end', (req, res) => {
     const now = new Date().toISOString();
     const b = req.body;
-    const c = calcRental(b);
+    const endPayload = {
+        ...b,
+        rentalEndDate: b.rentalEndDate || new Date().toISOString().slice(0, 10),
+        endMileage: toInt(b.endMileage, toInt(b.startMileage, 0)),
+        startMileage: toInt(b.startMileage, 0),
+        dayRate: toNum(b.dayRate, 0),
+        extraKmRate: toNum(b.extraKmRate, 0),
+        depositPaid: toNum(b.depositPaid, 0),
+    };
+    const c = calcRental(endPayload);
     const addJson = JSON.stringify(Array.isArray(b.otherAdditions) ? b.otherAdditions : []);
     const dedJson = JSON.stringify(Array.isArray(b.otherDeductions) ? b.otherDeductions : []);
 
@@ -241,7 +285,7 @@ app.post('/api/rentals/:id/end', (req, res) => {
         `UPDATE rentals SET rentalEndDate=?, days=?, dayAmount=?, endMileage=?, allocatedKm=?, actualKm=?,
          extraKm=?, extraKmCharge=?, otherAdditions=?, otherDeductions=?, additionsTotal=?, deductionsTotal=?,
          chargesTotal=?, depositRemaining=?, status='ended', updatedAt=? WHERE id=?`,
-        [b.rentalEndDate, c.days, c.dayAmount, b.endMileage, c.allocatedKm, c.actualKm,
+        [endPayload.rentalEndDate, c.days, c.dayAmount, endPayload.endMileage, c.allocatedKm, c.actualKm,
          c.extraKm, c.extraKmCharge, addJson, dedJson, c.additionsTotal, c.deductionsTotal,
          c.chargesTotal, c.depositRemaining, now, req.params.id],
         function (err) {
@@ -258,8 +302,27 @@ app.post('/api/rentals/:id/end', (req, res) => {
 app.put('/api/rentals/:id', (req, res) => {
     const now = new Date().toISOString();
     const b = req.body;
+    const dayRate = toNum(b.dayRate, 0);
+    const extraKmRate = toNum(b.extraKmRate, 0);
+    const depositPaid = toNum(b.depositPaid, 0);
+    const startMileage = toInt(b.startMileage, 0);
+    const normalizedEndMileage = (b.endMileage === undefined || b.endMileage === null || b.endMileage === '')
+        ? startMileage
+        : toInt(b.endMileage, startMileage);
+    const addArr = Array.isArray(b.otherAdditions) ? b.otherAdditions : [];
+    const dedArr = Array.isArray(b.otherDeductions) ? b.otherDeductions : [];
     const hasEnd = b.rentalEndDate && b.endMileage;
     const c = hasEnd ? calcRental(b) : {};
+    const openDays = calcDays(b.rentalDate, b.rentalEndDate || b.rentalDate);
+    const openDayAmount = +(openDays * dayRate).toFixed(2);
+    const openAllocatedKm = openDays * 100;
+    const openActualKm = Math.max(0, normalizedEndMileage - startMileage);
+    const openExtraKm = Math.max(0, openActualKm - openAllocatedKm);
+    const openExtraKmCharge = +(openExtraKm * extraKmRate).toFixed(2);
+    const openAdditionsTotal = +addArr.reduce((s, c2) => s + toNum(c2.amount, 0), 0).toFixed(2);
+    const openDeductionsTotal = +dedArr.reduce((s, c2) => s + toNum(c2.amount, 0), 0).toFixed(2);
+    const openChargesTotal = +(openDayAmount + openExtraKmCharge + openAdditionsTotal).toFixed(2);
+    const openDepositRemaining = +(depositPaid - (openChargesTotal - openDeductionsTotal)).toFixed(2);
     const addJson = JSON.stringify(Array.isArray(b.otherAdditions) ? b.otherAdditions : []);
     const dedJson = JSON.stringify(Array.isArray(b.otherDeductions) ? b.otherDeductions : []);
     db.run(
@@ -269,12 +332,12 @@ app.put('/api/rentals/:id', (req, res) => {
          otherAdditions=?, otherDeductions=?, additionsTotal=?, deductionsTotal=?, chargesTotal=?,
          depositRemaining=?, updatedAt=? WHERE id=?`,
         [b.vehicleId || null, b.clientName, b.clientPhone, b.clientAddress, b.clientNIC, b.vehicle,
-         b.rentalDate, b.rentalEndDate || null, hasEnd ? c.days : null, b.dayRate,
-         hasEnd ? c.dayAmount : null, parseFloat(b.depositPaid) || 0, b.startMileage,
-         b.endMileage || null, hasEnd ? c.allocatedKm : null, hasEnd ? c.actualKm : null,
-         hasEnd ? c.extraKm : null, b.extraKmRate, hasEnd ? c.extraKmCharge : null,
-         addJson, dedJson, hasEnd ? c.additionsTotal : 0, hasEnd ? c.deductionsTotal : 0,
-         hasEnd ? c.chargesTotal : null, hasEnd ? c.depositRemaining : null, now, req.params.id],
+         b.rentalDate, b.rentalEndDate || null, hasEnd ? c.days : openDays, dayRate,
+         hasEnd ? c.dayAmount : openDayAmount, depositPaid, startMileage,
+         normalizedEndMileage, hasEnd ? c.allocatedKm : openAllocatedKm, hasEnd ? c.actualKm : openActualKm,
+         hasEnd ? c.extraKm : openExtraKm, extraKmRate, hasEnd ? c.extraKmCharge : openExtraKmCharge,
+         addJson, dedJson, hasEnd ? c.additionsTotal : openAdditionsTotal, hasEnd ? c.deductionsTotal : openDeductionsTotal,
+         hasEnd ? c.chargesTotal : openChargesTotal, hasEnd ? c.depositRemaining : openDepositRemaining, now, req.params.id],
         () => res.json({ id: req.params.id })
     );
 });
