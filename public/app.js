@@ -21,6 +21,11 @@ const calcFull = (f, oa, od) => {
     return { days, dayAmount: dayAmt, allocatedKm: allocKm, actualKm: actKm, extraKm: exKm, extraKmCharge: exCharge, additionsTotal: addTotal, deductionsTotal: dedTotal, chargesTotal, depositRemaining: depRem };
 };
 
+const parseChargeItems = (v) => {
+    if (Array.isArray(v)) return v;
+    try { return JSON.parse(v || '[]'); } catch (e) { return []; }
+};
+
 // ─── STYLE TOKENS ─────────────────────────────────────────────────────────────
 const S = {
     input: 'w-full px-3 py-2.5 border border-zinc-700 bg-zinc-900 text-zinc-100 rounded-lg focus:ring-2 focus:ring-red-600 focus:border-red-600 focus:outline-none placeholder-zinc-500 text-sm',
@@ -190,11 +195,11 @@ const EndRentalModal = ({ rental, onEnd, onClose }) => {
     const [form, setForm] = useState({
         rentalDate: rental.rentalDate,
         rentalEndDate: new Date().toISOString().slice(0, 10),
-        dayRate: '',
+        dayRate: rental.dayRate || '',
         startMileage: rental.startMileage,
         endMileage: '',
-        extraKmRate: '',
-        depositPaid: '',
+        extraKmRate: rental.extraKmRate || 0,
+        depositPaid: rental.depositPaid || 0,
     });
     const [oa, setOa] = useState([]);
     const [od, setOd] = useState([]);
@@ -232,8 +237,8 @@ const EndRentalModal = ({ rental, onEnd, onClose }) => {
                     <div><label className={S.label}>End Date *</label><input type="date" name="rentalEndDate" value={form.rentalEndDate} onChange={handle} className={S.input} /></div>
                     <div><label className={S.label}>End Mileage (KM) *</label><input type="number" name="endMileage" value={form.endMileage} onChange={handle} placeholder="End KM reading" className={S.input} /></div>
                     <div><label className={S.label}>Day Rate (Rs.)</label><input type="number" name="dayRate" step="0.01" value={form.dayRate} onChange={handle} className={S.input} /></div>
-                    <div><label className={S.label}>Extra KM Rate (Rs.)</label><input type="number" name="extraKmRate" step="0.01" value={form.extraKmRate} onChange={handle} className={S.input} /></div>
-                    <div className="col-span-2"><label className={S.label}>Deposit Paid (Rs.)</label><input type="number" name="depositPaid" step="0.01" value={form.depositPaid} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Extra KM Rate (Rs.)</label><input type="number" value={form.extraKmRate} readOnly className={`${S.input} opacity-80 cursor-not-allowed`} /></div>
+                    <div className="col-span-2"><label className={S.label}>Deposit Paid (Rs.)</label><input type="number" value={form.depositPaid} readOnly className={`${S.input} opacity-80 cursor-not-allowed`} /></div>
                 </div>
 
                 <ChargesBlock title="Additional Charges" icon="➕" color="blue" items={oa} total={calc.additionsTotal} totalLabel="Additions Total"
@@ -250,6 +255,101 @@ const EndRentalModal = ({ rental, onEnd, onClose }) => {
 
                 <div className="flex gap-3 pt-2">
                     <button onClick={submit} disabled={submitting} className={S.primaryBtn}>{submitting ? 'Processing…' : '🏁 Confirm End Rental'}</button>
+                    <button onClick={onClose} className={S.secondaryBtn}>Cancel</button>
+                </div>
+            </div>
+        </Modal>
+    );
+};
+
+// ─── EDIT RENTAL MODAL ───────────────────────────────────────────────────────
+const EditRentalModal = ({ rental, vehicles, onSave, onClose }) => {
+    const [form, setForm] = useState({
+        vehicleId: rental.vehicleId || '',
+        vehicle: rental.vehicle || '',
+        clientName: rental.clientName || '',
+        clientPhone: rental.clientPhone || '',
+        clientAddress: rental.clientAddress || '',
+        clientNIC: rental.clientNIC || '',
+        rentalDate: rental.rentalDate || new Date().toISOString().slice(0, 10),
+        rentalEndDate: rental.rentalEndDate || '',
+        dayRate: rental.dayRate || '',
+        startMileage: rental.startMileage || '',
+        endMileage: '',
+        extraKmRate: rental.extraKmRate || '',
+        depositPaid: rental.depositPaid || '',
+    });
+    const [saving, setSaving] = useState(false);
+
+    const handle = (e) => {
+        const { name, value } = e.target;
+        if (name === 'vehicleId') {
+            const v = vehicles.find(x => x.id === value);
+            if (v) {
+                setForm(f => ({
+                    ...f,
+                    vehicleId: value,
+                    vehicle: `${v.make} ${v.model}${v.year ? ' ' + v.year : ''}${v.color ? ' (' + v.color + ')' : ''} — ${v.regNumber}`,
+                }));
+                return;
+            }
+        }
+        setForm(f => ({ ...f, [name]: value }));
+    };
+
+    const submit = async () => {
+        if (!form.clientName || !form.clientPhone || !form.clientAddress || !form.clientNIC || !form.vehicle || !form.rentalDate || !form.dayRate || !form.startMileage || !form.extraKmRate) {
+            alert('Please fill all required fields.');
+            return;
+        }
+        setSaving(true);
+        try {
+            await onSave({
+                ...rental,
+                ...form,
+                status: rental.status,
+                otherAdditions: parseChargeItems(rental.otherAdditions),
+                otherDeductions: parseChargeItems(rental.otherDeductions),
+            });
+            onClose();
+        } catch (e) {
+            alert('Error: ' + e.message);
+            setSaving(false);
+        }
+    };
+
+    return (
+        <Modal title={`✏️ Edit Rental — ${rental.clientName}`} onClose={onClose}>
+            <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div><label className={S.label}>Full Name *</label><input name="clientName" value={form.clientName} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Phone *</label><input name="clientPhone" value={form.clientPhone} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>NIC *</label><input name="clientNIC" value={form.clientNIC} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Address *</label><input name="clientAddress" value={form.clientAddress} onChange={handle} className={S.input} /></div>
+                </div>
+
+                <div>
+                    <label className={S.label}>Select from Fleet</label>
+                    <select name="vehicleId" value={form.vehicleId} onChange={handle} className={S.input}>
+                        <option value="">— Keep current / not linked —</option>
+                        {vehicles.map(v => (
+                            <option key={v.id} value={v.id}>{v.make} {v.model} {v.year || ''} — {v.regNumber}{v.color ? ' (' + v.color + ')' : ''}</option>
+                        ))}
+                    </select>
+                </div>
+                <div><label className={S.label}>Vehicle Description *</label><input name="vehicle" value={form.vehicle} onChange={handle} className={S.input} /></div>
+
+                <div className="grid grid-cols-2 gap-3">
+                    <div><label className={S.label}>Start Date *</label><input type="date" name="rentalDate" value={form.rentalDate} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Expected End Date</label><input type="date" name="rentalEndDate" value={form.rentalEndDate} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Start Mileage *</label><input type="number" name="startMileage" value={form.startMileage} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Day Rate *</label><input type="number" name="dayRate" step="0.01" value={form.dayRate} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Extra KM Rate *</label><input type="number" name="extraKmRate" step="0.01" value={form.extraKmRate} onChange={handle} className={S.input} /></div>
+                    <div><label className={S.label}>Deposit Paid</label><input type="number" name="depositPaid" step="0.01" value={form.depositPaid} onChange={handle} className={S.input} /></div>
+                </div>
+
+                <div className="flex gap-3 pt-2">
+                    <button onClick={submit} disabled={saving} className={S.primaryBtn}>{saving ? 'Saving…' : '✅ Save Rental Changes'}</button>
                     <button onClick={onClose} className={S.secondaryBtn}>Cancel</button>
                 </div>
             </div>
@@ -344,6 +444,18 @@ function App() {
         await load();
     };
 
+    const handleSaveEditRental = async (id, rentalData) => {
+        const res = await fetch(`${API}/rentals/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(rentalData)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to update rental');
+        showToast('✏️ Rental updated successfully!');
+        await load();
+    };
+
     const deleteRental = async (id) => {
         if (!confirm('Delete this rental permanently?')) return;
         await fetch(`${API}/rentals/${id}`, { method: 'DELETE' });
@@ -399,6 +511,7 @@ function App() {
 
             {/* MODALS */}
             {endModal && <EndRentalModal rental={endModal} onClose={() => setEndModal(null)} onEnd={(data) => handleEndRental(endModal.id, data)} />}
+            {editRentalModal && <EditRentalModal rental={editRentalModal} vehicles={vehicles} onClose={() => setEditRentalModal(null)} onSave={(data) => handleSaveEditRental(editRentalModal.id, data)} />}
             {vehicleModal !== null && (
                 <Modal title={vehicleModal === 'add' ? '🚗 Add New Vehicle' : '✏️ Edit Vehicle'} onClose={() => setVehicleModal(null)}>
                     <VehicleForm initial={typeof vehicleModal === 'object' ? vehicleModal : null} onSave={saveVehicle} onClose={() => setVehicleModal(null)} />
@@ -561,6 +674,9 @@ function App() {
                                         <button onClick={() => setEndModal(r)} className="w-full bg-emerald-900 hover:bg-emerald-800 text-emerald-100 border border-emerald-700 py-2 rounded-lg text-sm font-bold transition-all duration-200">
                                             🏁 End This Rental
                                         </button>
+                                        <button onClick={() => setEditRentalModal(r)} className={`w-full mt-2 ${S.editBtn}`}>
+                                            ✏️ Edit Rental
+                                        </button>
                                     </div>
                                 ))}
                             </div>
@@ -649,6 +765,9 @@ function App() {
                                                 </td>
                                                 <td className="px-4 py-3">
                                                     <div className="flex gap-1.5 justify-center">
+                                                        {r.status === 'active' && (
+                                                            <button onClick={() => setEditRentalModal(r)} className={S.editBtn}>✏️ Edit</button>
+                                                        )}
                                                         {r.status === 'active' && (
                                                             <button onClick={() => setEndModal(r)} className={S.greenBtn}>🏁 End</button>
                                                         )}
