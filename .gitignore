@@ -1,0 +1,5 @@
+node_modules/
+rentals.db
+pdfs/
+dist/
+.env
